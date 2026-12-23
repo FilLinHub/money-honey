@@ -3808,4 +3808,626 @@
                 };
             });
 
-            wrap.query
+            // Add Subcategory Buttons
+            wrap.querySelectorAll('[data-add-sub-go]').forEach(btn => {
+                btn.onclick = async () => {
+                    const catId = btn.getAttribute('data-add-sub-go');
+                    const inp = wrap.querySelector(`[data-add-sub-inp="${catId}"]`);
+                    const val = (inp.value || '').trim();
+                    if (!val) return;
+                    const cat = getCategoryMeta(catId);
+                    if (!cat.subs.some(s => normalizeStr(s) === normalizeStr(val))) {
+                        cat.subs.push(val);
+                        inp.value = '';
+                        await persistAll();
+                        syncAllCategorySelects();
+                        renderCategoriesEditor();
+                        renderQuickCheckoutTab();
+                        showToast(`Přidána podkategorie: ${val}`);
+                    }
+                };
+            });
+
+            // Inline Rename Subcategory (replaces span with inline input — zero prompt/alert!)
+            wrap.querySelectorAll('[data-ren-cat]').forEach(span => {
+                span.onclick = () => {
+                    const catId = span.getAttribute('data-ren-cat');
+                    const idx = Number(span.getAttribute('data-ren-idx'));
+                    const cat = getCategoryMeta(catId);
+                    const oldName = cat.subs[idx];
+
+                    const input = document.createElement('input');
+                    input.type = 'text';
+                    input.value = oldName;
+                    input.className = 'w-28 px-1.5 py-0.5 rounded bg-obsidian border border-honey text-xs text-white focus:outline-none';
+                    span.replaceWith(input);
+                    input.focus();
+                    input.select();
+
+                    const commitRename = async () => {
+                        const nextName = input.value.trim();
+                        if (nextName && nextName !== oldName) {
+                            cat.subs[idx] = nextName;
+                            appState.transactions.forEach(t => {
+                                if (t.category === catId && t.subcategory === oldName) t.subcategory = nextName;
+                            });
+                            appState.recurring.forEach(r => {
+                                if (r.category === catId && r.subcategory === oldName) r.subcategory = nextName;
+                            });
+                            appState.quickTiles.forEach(qt => {
+                                if (qt.catId === catId && qt.sub === oldName) qt.sub = nextName;
+                            });
+                            await persistAll();
+                            renderQuickCheckoutTab();
+                            renderEverything();
+                            showToast(`Přejmenováno na: ${nextName}`);
+                        }
+                        renderCategoriesEditor();
+                    };
+
+                    input.onblur = commitRename;
+                    input.onkeydown = (e) => {
+                        if (e.key === 'Enter') { e.preventDefault(); input.blur(); }
+                        if (e.key === 'Escape') { input.value = oldName; input.blur(); }
+                    };
+                };
+            });
+
+            // Delete Subcategory
+            wrap.querySelectorAll('[data-del-sub]').forEach(btn => {
+                btn.onclick = async () => {
+                    const catId = btn.getAttribute('data-del-sub');
+                    const idx = Number(btn.getAttribute('data-del-idx'));
+                    const cat = getCategoryMeta(catId);
+                    if (cat.subs.length <= 1) return;
+                    const removed = cat.subs.splice(idx, 1)[0];
+                    await persistAll();
+                    renderCategoriesEditor();
+                    renderQuickCheckoutTab();
+                    showToast(`Odebrána podkategorie: ${removed}`, '🗑️');
+                };
+            });
+        }
+
+        // =========================================================================
+        // 13. PWA GENERATORS (`icon.png`, RELATIVE `manifest.json`, OFFLINE `sw.js`)
+        // =========================================================================
+        function downloadTextFile(filename, content, mime = 'application/json') {
+            const blob = new Blob([content], { type: mime });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            a.click();
+            URL.revokeObjectURL(url);
+        }
+
+        function downloadGeneratedIconPNG() {
+            if (!generatedIconDataURL) {
+                showToast('Ikonka se ještě vykresluje, zkus to za vteřinu', '⏳');
+                return;
+            }
+            const a = document.createElement('a');
+            a.href = generatedIconDataURL;
+            a.download = 'icon.png';
+            a.click();
+            showToast('Stažen soubor icon.png (512×512)', '🍯');
+        }
+
+        function downloadRelativeManifestJSON() {
+            // Strictly relative paths (`./`) so it works on ANY GitHub username or repository name!
+            const manifestObj = {
+                name: 'money honey',
+                short_name: 'money honey',
+                description: '100% lokální vizuální osobní finance',
+                start_url: './index.html',
+                scope: './',
+                display: 'standalone',
+                orientation: 'portrait',
+                background_color: '#0B0A08',
+                theme_color: '#F59E0B',
+                icons: [
+                    { src: './icon.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+                    { src: './icon.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }
+                ]
+            };
+            downloadTextFile('manifest.json', JSON.stringify(manifestObj, null, 2), 'application/manifest+json');
+            showToast('Stažen relativní manifest.json pro nový GitHub!', '📄');
+        }
+
+        function downloadOfflineServiceWorkerJS() {
+            const swCode = `const CACHE_NAME = 'money-honey-offline-v2';
+const CORE_ASSETS = [
+  './',
+  './index.html',
+  './manifest.json',
+  './icon.png',
+  'https://cdn.tailwindcss.com',
+  'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js'
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS)).then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+    ).then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+  event.respondWith(
+    caches.match(event.request).then((cached) => {
+      const networkFetch = fetch(event.request).then((response) => {
+        if (response && (response.status === 200 || response.type === 'opaque')) {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+        }
+        return response;
+      }).catch(() => cached);
+      return cached || networkFetch;
+    })
+  );
+});
+`;
+            downloadTextFile('sw.js', swCode, 'application/javascript');
+            showToast('Stažen offline Service Worker sw.js!', '⚡');
+        }
+
+        // =========================================================================
+        // 14. BOOTSTRAP & ALL EVENT LISTENERS
+        // =========================================================================
+        async function bootMoneyHoney() {
+            initBrandingAndServiceWorker();
+            await db.init();
+
+            const savedCats = await db.get('categories', null);
+            if (Array.isArray(savedCats) && savedCats.length >= 5) appState.categories = savedCats;
+            appState.transactions  = await db.get('transactions', []);
+            appState.recurring     = await db.get('recurring', []);
+            appState.budgets       = await db.get('budgets', { ...DEFAULT_BUDGETS });
+            appState.weekendLabels = await db.get('weekendLabels', {});
+            const savedTiles       = await db.get('quickTiles', null);
+            if (Array.isArray(savedTiles) && savedTiles.length === 6) appState.quickTiles = savedTiles;
+            appState.backupMeta    = await db.get('backupMeta', { lastBackupISO: null, txCountAtBackup: 0 });
+            appState.isDemo        = await db.get('isDemo', false);
+
+            syncAllCategorySelects();
+            setRecFormTypeUI('EXPENSE');
+            renderQuickCheckoutTab();
+            renderCategoriesEditor();
+            updateBackupReminderUI();
+
+            // Navigation Tabs
+            document.querySelectorAll('.nav-tab-btn').forEach(btn => {
+                btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
+            });
+
+            // Header Backup Reminder Pill
+            document.getElementById('backup-reminder-pill').onclick = () => switchTab('backup');
+
+            // Month Switcher
+            document.getElementById('prev-month-btn').onclick = () => {
+                const s = shiftYearMonth(appState.selectedYear, appState.selectedMonth, -1);
+                appState.selectedYear = s.y; appState.selectedMonth = s.m0;
+                appState.bubbleDrillCat = null;
+                renderEverything();
+            };
+            document.getElementById('next-month-btn').onclick = () => {
+                const s = shiftYearMonth(appState.selectedYear, appState.selectedMonth, 1);
+                appState.selectedYear = s.y; appState.selectedMonth = s.m0;
+                appState.bubbleDrillCat = null;
+                renderEverything();
+            };
+            document.getElementById('today-month-btn').onclick = () => {
+                const d = new Date();
+                appState.selectedYear = d.getFullYear(); appState.selectedMonth = d.getMonth();
+                appState.bubbleDrillCat = null;
+                renderEverything();
+            };
+
+            // Quick Checkout Keypad & Controls
+            document.getElementById('q-date').value = todayISO();
+            document.querySelectorAll('.keypad-btn').forEach(btn => {
+                btn.onclick = () => {
+                    const k = btn.getAttribute('data-key');
+                    if (k === 'BACK') {
+                        qAmountStr = qAmountStr.slice(0, -1);
+                    } else if (qAmountStr.length < 8) {
+                        if ((k === '0' || k === '00') && qAmountStr === '') return;
+                        qAmountStr += k;
+                    }
+                    updateQuickAmountDisplay();
+                };
+            });
+
+            // Support hardware keyboard typing when inside Quick + tab
+            window.addEventListener('keydown', (e) => {
+                if (appState.activeTab !== 'quick') return;
+                if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+                if (/^[0-9]$/.test(e.key) && qAmountStr.length < 8) {
+                    if (e.key === '0' && qAmountStr === '') return;
+                    qAmountStr += e.key;
+                    updateQuickAmountDisplay();
+                } else if (e.key === 'Backspace') {
+                    qAmountStr = qAmountStr.slice(0, -1);
+                    updateQuickAmountDisplay();
+                } else if (e.key === 'Enter' && Number(qAmountStr) > 0) {
+                    saveQuickTransaction(qSelectedCat, qSelectedSub);
+                }
+            });
+
+            document.getElementById('q-type-expense').onclick = () => {
+                qType = 'EXPENSE';
+                document.getElementById('q-type-expense').className = 'py-2 rounded-xl text-xs sm:text-sm font-black bg-rose-500 text-white transition cursor-pointer';
+                document.getElementById('q-type-income').className = 'py-2 rounded-xl text-xs sm:text-sm font-black text-amber-100/60 hover:text-white transition cursor-pointer';
+                renderQuickCheckoutTab();
+            };
+            document.getElementById('q-type-income').onclick = () => {
+                qType = 'INCOME';
+                document.getElementById('q-type-income').className = 'py-2 rounded-xl text-xs sm:text-sm font-black bg-emerald-500 text-obsidian transition cursor-pointer';
+                document.getElementById('q-type-expense').className = 'py-2 rounded-xl text-xs sm:text-sm font-black text-amber-100/60 hover:text-white transition cursor-pointer';
+                renderQuickCheckoutTab();
+            };
+
+            document.getElementById('q-save-full-btn').onclick = () => saveQuickTransaction(qSelectedCat, qSelectedSub);
+
+            // Fast Subcategory Search in Quick +
+            document.getElementById('q-cat-search').oninput = (e) => {
+                const q = normalizeStr(e.target.value);
+                const box = document.getElementById('q-search-hits');
+                if (!q) { box.classList.add('hidden'); box.classList.remove('flex'); return; }
+                const hits = [];
+                getCategoriesForType(qType).forEach(c => {
+                    c.subs.forEach(s => {
+                        if (normalizeStr(s).includes(q) || normalizeStr(c.name).includes(q)) {
+                            hits.push({ cat: c, sub: s });
+                        }
+                    });
+                });
+                if (!hits.length) {
+                    box.innerHTML = `<span class="text-xs text-amber-100/50">Nic nenalezeno</span>`;
+                } else {
+                    box.innerHTML = hits.slice(0, 10).map(h => `
+                        <button type="button" data-hit-cat="${h.cat.id}" data-hit-sub="${escapeHTML(h.sub)}"
+                            class="px-2.5 py-1 rounded-lg bg-honey/20 hover:bg-honey text-honeyBright hover:text-obsidian text-xs font-extrabold cursor-pointer">
+                            ${h.cat.icon} ${escapeHTML(h.sub)}
+                        </button>
+                    `).join('');
+                    box.querySelectorAll('[data-hit-cat]').forEach(b => {
+                        b.onclick = () => {
+                            qSelectedCat = b.getAttribute('data-hit-cat');
+                            qSelectedSub = b.getAttribute('data-hit-sub');
+                            e.target.value = '';
+                            box.classList.add('hidden'); box.classList.remove('flex');
+                            if (Number(qAmountStr) > 0) saveQuickTransaction(qSelectedCat, qSelectedSub);
+                            else renderQuickCheckoutTab();
+                        };
+                    });
+                }
+                box.classList.remove('hidden'); box.classList.add('flex');
+            };
+
+            // Customize 6 Quick Tiles Modal
+            document.getElementById('edit-quick-tiles-btn').onclick = () => {
+                const wrap = document.getElementById('quick-tiles-selects');
+                const allOptions = [];
+                getCategoriesForType('EXPENSE').forEach(c => {
+                    c.subs.forEach(s => allOptions.push({ catId: c.id, sub: s, label: `${c.icon} ${c.name} → ${s}` }));
+                });
+                wrap.innerHTML = appState.quickTiles.map((qt, i) => {
+                    const curVal = `${qt.catId}||${qt.sub}`;
+                    return `
+                        <div class="flex items-center gap-2">
+                            <span class="text-xs font-black text-honeyBright w-6">${i + 1}.</span>
+                            <select data-qt-sel="${i}" class="flex-1 px-3 py-2 rounded-xl bg-obsidian border border-borderHoney text-xs text-white">
+                                ${allOptions.map(o => `<option value="${escapeHTML(o.catId + '||' + o.sub)}" ${o.catId + '||' + o.sub === curVal ? 'selected' : ''}>${escapeHTML(o.label)}</option>`).join('')}
+                            </select>
+                        </div>
+                    `;
+                }).join('');
+                const m = document.getElementById('quick-tiles-modal');
+                m.classList.remove('hidden'); m.classList.add('flex');
+            };
+            document.getElementById('close-tiles-modal').onclick = () => {
+                document.getElementById('quick-tiles-modal').classList.add('hidden');
+                document.getElementById('quick-tiles-modal').classList.remove('flex');
+            };
+            document.getElementById('quick-tiles-form').onsubmit = async (e) => {
+                e.preventDefault();
+                document.querySelectorAll('[data-qt-sel]').forEach(sel => {
+                    const idx = Number(sel.getAttribute('data-qt-sel'));
+                    const [catId, sub] = sel.value.split('||');
+                    appState.quickTiles[idx] = { catId, sub };
+                });
+                await persistAll();
+                renderQuickCheckoutTab();
+                document.getElementById('quick-tiles-modal').classList.add('hidden');
+                document.getElementById('quick-tiles-modal').classList.remove('flex');
+                showToast('Rychlé dlaždice uloženy');
+            };
+
+            // Dashboard Controls (Forecast Breakdown, Curve Filter, Sankey Depth, Bubble Drill, Weekend Label, Budgets)
+            document.getElementById('forecast-info-toggle').onclick = () => {
+                document.getElementById('forecast-breakdown-card').classList.toggle('hidden');
+            };
+            document.getElementById('close-forecast-breakdown').onclick = () => {
+                document.getElementById('forecast-breakdown-card').classList.add('hidden');
+            };
+            document.getElementById('curve-cat-filter').onchange = (e) => {
+                appState.curveCatFilter = e.target.value;
+                renderEverything();
+            };
+            document.getElementById('sankey-depth-btn').onclick = (e) => {
+                appState.sankeyShowSubs = !appState.sankeyShowSubs;
+                e.currentTarget.textContent = `Rozpad na podkategorie: ${appState.sankeyShowSubs ? 'ZAP' : 'VYP'}`;
+                renderEverything();
+            };
+            document.getElementById('bubble-back-btn').onclick = () => {
+                appState.bubbleDrillCat = null;
+                renderEverything();
+            };
+            document.getElementById('bubble-see-history-btn').onclick = () => {
+                if (appState.bubbleDrillCat) {
+                    document.getElementById('hist-filter-cat').value = appState.bubbleDrillCat;
+                }
+                switchTab('history');
+                renderHistoryTab();
+            };
+
+            // Weekend Label Modal
+            const closeWkModal = () => {
+                document.getElementById('weekend-label-modal').classList.add('hidden');
+                document.getElementById('weekend-label-modal').classList.remove('flex');
+            };
+            document.getElementById('wk-modal-cancel').onclick = closeWkModal;
+            document.getElementById('weekend-label-form').onsubmit = async (e) => {
+                e.preventDefault();
+                if (activeEditingWeekendKey) {
+                    const val = document.getElementById('wk-label-input').value.trim();
+                    if (val) appState.weekendLabels[activeEditingWeekendKey] = val;
+                    else delete appState.weekendLabels[activeEditingWeekendKey];
+                    await persistAll();
+                    renderEverything();
+                    showToast(val ? `Víkend označen: ${val}` : 'Štítek víkendu odebrán');
+                }
+                closeWkModal();
+            };
+
+            // Budgets Modal
+            document.getElementById('edit-budgets-btn').onclick = openBudgetsModal;
+            document.getElementById('close-budgets-modal').onclick = () => {
+                document.getElementById('budgets-modal').classList.add('hidden');
+                document.getElementById('budgets-modal').classList.remove('flex');
+            };
+            document.getElementById('budgets-form').onsubmit = async (e) => {
+                e.preventDefault();
+                document.querySelectorAll('[data-bkey]').forEach(inp => {
+                    appState.budgets[inp.getAttribute('data-bkey')] = Math.max(0, Math.round(Number(inp.value) || 0));
+                });
+                await persistAll();
+                document.getElementById('budgets-modal').classList.add('hidden');
+                document.getElementById('budgets-modal').classList.remove('flex');
+                renderEverything();
+                showToast('Limity medových sklenic uloženy');
+            };
+
+            // Planned / Standing Orders Form
+            document.getElementById('rec-type-exp').onclick = () => setRecFormTypeUI('EXPENSE');
+            document.getElementById('rec-type-inc').onclick = () => setRecFormTypeUI('INCOME');
+            document.getElementById('rec-cancel-edit').onclick = resetRecurringForm;
+            document.getElementById('recurring-form').onsubmit = async (e) => {
+                e.preventDefault();
+                const editId = document.getElementById('rec-edit-id').value;
+                const title = document.getElementById('rec-title').value.trim();
+                const amount = Math.round(Number(document.getElementById('rec-amount').value) || 0);
+                const dayOfMonth = Math.min(31, Math.max(1, Number(document.getElementById('rec-day').value) || 15));
+                const category = document.getElementById('rec-category').value;
+                const subcategory = document.getElementById('rec-subcategory').value;
+                const modeEl = document.querySelector('input[name="rec-mode"]:checked');
+                const mode = modeEl ? modeEl.value : 'AUTO';
+                if (!title || amount <= 0) return;
+
+                if (editId) {
+                    const existing = appState.recurring.find(r => r.id === editId);
+                    if (existing) {
+                        Object.assign(existing, { title, type: recFormType, amount, dayOfMonth, category, subcategory, mode });
+                    }
+                    showToast('Plánovaná platba upravena');
+                } else {
+                    appState.recurring.push({
+                        id: 'rec_' + Date.now(),
+                        title,
+                        type: recFormType,
+                        amount,
+                        dayOfMonth,
+                        category,
+                        subcategory,
+                        mode,
+                        paused: false,
+                        startMonth: todayISO().slice(0, 7),
+                        dismissedMonths: []
+                    });
+                    showToast('Plánovaná platba přidána', '🔄');
+                }
+                resetRecurringForm();
+                await persistAll();
+                processStandingOrders();
+                renderEverything();
+            };
+
+            // History Search, Scope & Edit Transaction Modal
+            document.getElementById('hist-scope-month').onclick = () => {
+                appState.histScope = 'MONTH';
+                appState.histLimit = 150;
+                document.getElementById('hist-scope-month').className = 'px-3 py-1.5 rounded-lg text-xs font-extrabold bg-honey text-obsidian cursor-pointer';
+                document.getElementById('hist-scope-all').className = 'px-3 py-1.5 rounded-lg text-xs font-extrabold text-amber-100/70 hover:text-white cursor-pointer';
+                renderHistoryTab();
+            };
+            document.getElementById('hist-scope-all').onclick = () => {
+                appState.histScope = 'ALL';
+                appState.histLimit = 150;
+                document.getElementById('hist-scope-all').className = 'px-3 py-1.5 rounded-lg text-xs font-extrabold bg-honey text-obsidian cursor-pointer';
+                document.getElementById('hist-scope-month').className = 'px-3 py-1.5 rounded-lg text-xs font-extrabold text-amber-100/70 hover:text-white cursor-pointer';
+                renderHistoryTab();
+            };
+            document.getElementById('hist-search-input').oninput = () => {
+                appState.histLimit = 150;
+                renderHistoryTab();
+            };
+            document.getElementById('hist-filter-cat').onchange = () => {
+                appState.histLimit = 150;
+                renderHistoryTab();
+            };
+            document.getElementById('hist-load-more-btn').onclick = () => {
+                appState.histLimit += 150;
+                renderHistoryTab();
+            };
+
+            const closeEditTx = () => {
+                document.getElementById('edit-tx-modal').classList.add('hidden');
+                document.getElementById('edit-tx-modal').classList.remove('flex');
+            };
+            document.getElementById('close-edit-tx').onclick = closeEditTx;
+            document.getElementById('edit-tx-form').onsubmit = async (e) => {
+                e.preventDefault();
+                const id = document.getElementById('edit-tx-id').value;
+                const tx = appState.transactions.find(x => x.id === id);
+                if (!tx) return;
+                tx.type = document.getElementById('edit-tx-type').value;
+                tx.amount = Math.max(1, Math.round(Number(document.getElementById('edit-tx-amount').value) || 1));
+                tx.category = document.getElementById('edit-tx-cat').value;
+                tx.subcategory = document.getElementById('edit-tx-sub').value;
+                tx.date = document.getElementById('edit-tx-date').value || tx.date;
+                tx.note = document.getElementById('edit-tx-note').value.trim();
+                tx.fp = makeTxFingerprint(tx.date, tx.type, tx.amount, tx.category, tx.subcategory, tx.note);
+                await persistAll();
+                closeEditTx();
+                renderEverything();
+                showToast('Záznam upraven');
+            };
+            document.getElementById('delete-edit-tx-btn').onclick = async () => {
+                const id = document.getElementById('edit-tx-id').value;
+                appState.transactions = appState.transactions.filter(x => x.id !== id);
+                await persistAll();
+                closeEditTx();
+                renderEverything();
+                showToast('Záznam smazán', '🗑️');
+            };
+
+            // Empty State & Demo Shortcuts
+            document.getElementById('empty-zip-btn').onclick = () => switchTab('backup');
+            document.getElementById('demo-go-import-btn').onclick = () => switchTab('backup');
+            document.getElementById('empty-quick-btn').onclick = () => switchTab('quick');
+            document.getElementById('load-demo-btn').onclick = loadRichDemoData;
+            document.getElementById('settings-demo-btn').onclick = loadRichDemoData;
+            document.getElementById('wipe-demo-btn').onclick = () => {
+                askConfirm('Vymazat Demo data?', 'Ukázkové záznamy se vymažou a databáze bude připravena na tvůj ostrý import nebo zadávání.', wipeAllRecordsClean);
+            };
+            document.getElementById('wipe-all-btn').onclick = () => {
+                askConfirm('Smazat úplně všechny záznamy?', 'Tato akce vymaže transakce i trvalé platby z tohoto prohlížeče. Před smazáním si raději ulož money-honey-data.json.', wipeAllRecordsClean);
+            };
+
+            // Wallet .ZIP / .CSV Import & Preview Modal
+            document.getElementById('wallet-file-input').onchange = (e) => {
+                if (e.target.files && e.target.files.length) handleWalletFilesUpload(e.target.files);
+                e.target.value = '';
+            };
+            const closeImpModal = () => {
+                stagedImportPayload = null;
+                document.getElementById('import-preview-modal').classList.add('hidden');
+                document.getElementById('import-preview-modal').classList.remove('flex');
+            };
+            document.getElementById('close-import-preview').onclick = closeImpModal;
+            document.getElementById('cancel-import-btn').onclick = closeImpModal;
+            document.getElementById('confirm-import-btn').onclick = confirmStagedWalletImport;
+
+            // Single-file `money-honey-data.json` Backup & Restore
+            document.getElementById('share-backup-ios-btn').onclick = shareOrDownloadBackupMobile;
+            document.getElementById('overwrite-backup-pc-btn').onclick = overwriteBackupDesktop;
+            document.getElementById('restore-json-input').onchange = async (e) => {
+                const f = e.target.files && e.target.files[0];
+                if (f) restoreFromJSONText(await f.text());
+                e.target.value = '';
+            };
+
+            // Global Window Drag & Drop (Drop `money-honey-data.json`, Wallet `.zip`, or `.csv` anywhere!)
+            let dragDepth = 0;
+            const dragOverlay = document.getElementById('drag-overlay');
+            window.addEventListener('dragenter', (e) => {
+                e.preventDefault();
+                dragDepth++;
+                dragOverlay.classList.remove('hidden');
+                dragOverlay.classList.add('flex');
+            });
+            window.addEventListener('dragover', (e) => e.preventDefault());
+            window.addEventListener('dragleave', (e) => {
+                e.preventDefault();
+                dragDepth = Math.max(0, dragDepth - 1);
+                if (dragDepth === 0) {
+                    dragOverlay.classList.add('hidden');
+                    dragOverlay.classList.remove('flex');
+                }
+            });
+            window.addEventListener('drop', async (e) => {
+                e.preventDefault();
+                dragDepth = 0;
+                dragOverlay.classList.add('hidden');
+                dragOverlay.classList.remove('flex');
+                const files = e.dataTransfer && e.dataTransfer.files;
+                if (!files || !files.length) return;
+                if (files.length === 1 && files[0].name.toLowerCase().endsWith('.json')) {
+                    restoreFromJSONText(await files[0].text());
+                } else {
+                    handleWalletFilesUpload(files);
+                }
+            });
+
+            // PWA Asset Downloaders
+            document.getElementById('download-icon-btn').onclick = downloadGeneratedIconPNG;
+            document.getElementById('download-manifest-btn').onclick = downloadRelativeManifestJSON;
+            document.getElementById('download-sw-btn').onclick = downloadOfflineServiceWorkerJS;
+
+            // Category Manager Accordion & New Main Category Form
+            document.getElementById('toggle-cat-editor-btn').onclick = (e) => {
+                const body = document.getElementById('cat-editor-body');
+                const hidden = body.classList.toggle('hidden');
+                e.currentTarget.textContent = hidden ? 'Rozbalit editor kategorií ▼' : 'Sbalit editor kategorií ▲';
+            };
+            document.getElementById('add-cat-form').onsubmit = async (e) => {
+                e.preventDefault();
+                const name = document.getElementById('new-cat-name').value.trim();
+                if (!name) return;
+                const id = normalizeStr(name).replace(/[^a-z0-9]+/g, '_') + '_' + Date.now().toString(36).slice(-3);
+                appState.categories.push({
+                    id,
+                    name,
+                    icon: document.getElementById('new-cat-icon').value.trim() || '✨',
+                    color: document.getElementById('new-cat-color').value || '#F59E0B',
+                    type: document.getElementById('new-cat-type').value,
+                    subs: [name]
+                });
+                document.getElementById('new-cat-name').value = '';
+                await persistAll();
+                syncAllCategorySelects();
+                renderCategoriesEditor();
+                renderQuickCheckoutTab();
+                renderEverything();
+                showToast(`Vytvořena kategorie: ${name}`);
+            };
+
+            // Process due standing orders & render dashboard
+            processStandingOrders();
+            renderEverything();
+        }
+
+        window.addEventListener('DOMContentLoaded', bootMoneyHoney);
+    </script>
+</body>
+</html>
